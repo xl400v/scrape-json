@@ -8,11 +8,13 @@ on:
   schedule: # Ref https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#schedule
     - cron: '0 */2 * * *' # Ref https://crontab.guru/examples.html
 
+# Limiting concurrent executions of the entire workflow
 concurrency:
   group: scrape-json-data
   cancel-in-progress: false
 
 env:
+  BRANCH_MAIN: master
   BRANCH_SAVE: data
   PATHWAY_SAVE: roi/
   TIMEZONE: Europe/Moscow # Optional
@@ -44,89 +46,72 @@ jobs:
     permissions: # Ref https://docs.github.com/en/actions/using-jobs/assigning-permissions-to-jobs
       contents: write
     steps:
-      # 1. Checkout 'master' branch to get scripts and package.json
-      - name: Checkout 'master' branch
+      # 1. Checkout 'data' branch to get scripts and package.json
+      - name: Checkout '$BRANCH_SAVE' branch
         uses: actions/checkout@v6
         with:
-          fetch-depth: 20 # Need full history to access 'ref' branch
-          ref: master # ${{ github.ref }}
+          ref: ${{ env.BRANCH_SAVE }}
+          fetch-depth: 0
 
-      # 2. Install dependencies while in 'master' (package.json is available)
-      - name: Install dependencies
+      # 2. CRITICAL FIX: Restore the scraper script and package.json from 'master'
+      - name: Restore scraper files from '$BRANCH_MAIN'
+        run: |
+          git fetch origin $BRANCH_MAIN
+          git checkout origin/$BRANCH_MAIN -- json-data-roi.js package.json
+          mkdir -p "$PATHWAY_SAVE"
+      
+      # 3. Install dependencies while in 'ref' (package.json is available)
+      - name: Install dependencies (in '${{ github.ref }}')
         run: npm install
 
-      # 3. Switch to 'data' branch & sync
-      - name: Switch to 'data' & sync
+      # 4. 
+      - name: Configure Git
         run: |
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
-          
-          # Check if 'data' branch exists on remote
-          if git show-ref --verify --quiet refs/remotes/origin/$BRANCH_SAVE; then
-            echo "Branch '$BRANCH_SAVE' exists. Checking out..."
-            # Create local branch tracking remote branch
-            git checkout -b $BRANCH_SAVE origin/$BRANCH_SAVE
-            # Sync with remote to get latest data
-            git pull origin $BRANCH_SAVE --no-rebase
-          else
-            echo "Branch '$BRANCH_SAVE' does not exist. Creating orphan branch..."
-            # Create a new orphan branch (no history)
-            git checkout --orphan $BRANCH_SAVE
-            # Clear the working directory and index (since orphan branch inherits files from 'master')
-            git rm -rf .
-          fi
 
-      # 4. CRITICAL FIX: Restore package.json from 'master'
-      # The 'data' branch does not have package.json. 
-      # We copy it from 'master' so that 'npm run' can find the script definitions.
-      - name: Restore package.json and **/*.js for script execution
-        run: |
-          git checkout master -- .gitignore json-data-roi.js package.json
-          mkdir -p "$PATHWAY_SAVE"
-
-      # 5. Run scrape script
-      # Now package.json is present in the working directory, so npm can run the script.
-      # The script will generate/update JSON files in 'data' folder.
+      # 5. The script appends results to the existing JSON files
       - name: Run scrape script
         run: npm run update-roi
 
-      # 6. Commit and Push changes to 'data' branch
-      - name: Commit and Push changes to 'data'
+      # 6. Remove all non-JSON files from the commit and stage the JSON files
+      - name: Keep only JSON files and stage changes
         run: |
           set -e
-          OUTPUT_DIR="${PATHWAY_SAVE%/}"
 
-          # Save generated files before synchronizing with remote.
-          mkdir -p "$RUNNER_TEMP/generated-data"
-          cp -a "$OUTPUT_DIR" "$RUNNER_TEMP/generated-data/"
+          # Remove all tracked files from the index except JSON files,
+          # including the temporary files restored from 'master'
+          git ls-files -z |
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                *.json) ;;
+                *) git rm -f -- "$file" ;;
+              esac
+            done
 
-          # If data appeared or changed while scraping,
-          # base the commit on the latest remote version.
-          git fetch origin "$BRANCH_SAVE" || true
-          if git show-ref --verify --quiet "refs/remotes/origin/$BRANCH_SAVE"; then
-            git reset --hard "origin/$BRANCH_SAVE"
-            git clean -fd -- "$OUTPUT_DIR"
+          # Stage new, modified, and deleted JSON files
+          git add -A -- ':(glob)**/*.json'
+
+          # Perform an additional check of the upcoming commit's contents
+          if git ls-files | grep -Ev '\.json$'; then
+            echo "Non-JSON files are still present in the commit."
+            exit 1
           fi
 
-          # Restore generated files over the latest data.
-          mkdir -p "$OUTPUT_DIR"
-          cp -a "$RUNNER_TEMP/generated-data/$OUTPUT_DIR/." "$OUTPUT_DIR/"
+      # 7. Commit and Push only actual changes
+      - name: Commit and Push changes to 'data' branch
+        run: |
+          set -e
 
-          # Remove helper files restored from master.
-          git rm -f .gitignore json-data-roi.js package.json || true
-
-          # Stage only generated data.
-          git add -A -- "$OUTPUT_DIR"
-
-          # Skip commit and push if generated data did not change.
-          if git diff --cached --quiet -- "$OUTPUT_DIR"; then
-            echo "No changes in '$OUTPUT_DIR'. Skipping commit and push."
+          if git diff --cached --quiet; then
+            echo "No JSON changes compared with the previous commit."
+            echo "Skipping commit and push."
             exit 0
           fi
 
           echo "Changes to be committed:"
           git status --short
-          git diff --cached --stat -- "$OUTPUT_DIR"
+          git diff --cached --stat
 
           git commit -m "Auto-update json files [skip ci]: ${{ github.sha }}"
           git push origin "$BRANCH_SAVE"

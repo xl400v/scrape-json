@@ -173,8 +173,8 @@ async function runScraper() {
     }
 
     if (id !== idsROI[idsROI.length - 1]) {
-      console.log(`Waiting 2 seconds before next request...`);
-      await sleep(2000);
+      console.log(`Waiting 1.5 seconds before next request...`);
+      await sleep(1500);
     }
   }
 }
@@ -199,4 +199,4 @@ function dateToString(ts, tz) {
   return local;
 }
 
-runScraper().then(() => console.log("All tasks completed.")).catch(console.error);
+runScraper().then(() => console.info("All tasks completed.")).catch(console.error);
