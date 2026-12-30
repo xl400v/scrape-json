@@ -50,7 +50,7 @@ jobs:
 
     steps:
       - name: Checkout '${{ env.BRANCH_SAVE }}' branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ env.BRANCH_SAVE }}
           fetch-depth: 1
@@ -88,7 +88,7 @@ jobs:
           set -e
 
           # Stage only JSON files.
-          git add -A -- ':(glob)**/*.json'
+          git add -A -- ':(glob)**/*.json' ':(top,exclude)package.json'
 
           if git diff --cached --quiet; then
             echo "No JSON changes. Skipping commit and push."
